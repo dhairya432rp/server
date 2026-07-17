@@ -95,13 +95,14 @@ const mongoose = require("mongoose");
 const cors = require("cors");
 const nodemailer = require("nodemailer");
 require("dotenv").config();
+const Order = require("./models/Order")
 
 const app = express();
 
 // ✅ MIDDLEWARE
 app.use(cors());
 app.use(express.json());
-
+app.use("/api/order", require("./routes/orderRoutes"));
 // ✅ MONGODB CONNECTION
 mongoose.connect(process.env.MONGO_URI)
   .then(() => console.log("MDB Connection: MongoDB Connected ✅"))
@@ -125,58 +126,173 @@ app.get("/", (req, res) => {
 });
 
 // ✅ ORDER & EMAIL API
+// app.post("/api/order", async (req, res) => {
+//   try {
+//     console.log("BODY RECEIVED:", req.body);
+
+//     const { email, cartItems, total } = req.body;
+
+//     // Validation
+//     if (!email) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Email is required (check if cookie exists on frontend)",
+//       });
+//     }
+
+//     if (!Array.isArray(cartItems) || cartItems.length === 0) {
+//       return res.status(400).json({
+//         success: false,
+//         message: "Cart is empty or invalid",
+//       });
+//     }
+
+//     // Build Email Text
+//     let orderText = "🛍️ NEW ORDER RECEIVED\n\n";
+//     orderText += `Customer Email: ${email}\n`;
+//     orderText += "--------------------------\n\n";
+
+//     cartItems.forEach((item, i) => {
+//       orderText +=
+//         `${i + 1}. ${item.title || "No Title"}\n` +
+//         `Size: ${item.selectedSize || "-"}\n` +
+//         `Color: ${item.selectedColor || "-"}\n` +
+//         `Qty: ${item.quantity || 1}\n` +
+//         `Price: ${item.price || "-"}\n\n`;
+//     });
+
+//     orderText += `TOTAL AMOUNT: $${total}\n`;
+
+//     console.log(`Attempting to send email to ${email}...`);
+
+//     // Send Email
+//     await transporter.sendMail({
+//       from: process.env.EMAIL_USER,
+//       to: email, 
+//       subject: "🛍️ Your Order Confirmation",
+//       text: orderText,
+//     });
+
+//     console.log("Email sent successfully to:", email);
+//     res.json({ success: true });
+
+//   } catch (err) {
+//     console.log("🔥 ORDER API ERROR:", err);
+//     res.status(500).json({
+//       success: false,
+//       error: err.message,
+//     });
+//   }
+// });
 app.post("/api/order", async (req, res) => {
   try {
-    console.log("BODY RECEIVED:", req.body);
-
     const { email, cartItems, total } = req.body;
 
-    // Validation
     if (!email) {
       return res.status(400).json({
         success: false,
-        message: "Email is required (check if cookie exists on frontend)",
+        message: "Email is required",
       });
     }
 
     if (!Array.isArray(cartItems) || cartItems.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Cart is empty or invalid",
+        message: "Cart is empty",
       });
     }
+    const cleanedCartItems = cartItems.map((item) => ({
+  ...item,
+  price: Number(String(item.price).replace(/[^0-9.-]+/g, "")),
+  quantity: Number(item.quantity) || 1,
+}));
 
-    // Build Email Text
-    let orderText = "🛍️ NEW ORDER RECEIVED\n\n";
-    orderText += `Customer Email: ${email}\n`;
-    orderText += "--------------------------\n\n";
+const cleanedTotal = Number(String(total).replace(/[^0-9.-]+/g, ""));
+
+if (cleanedCartItems.some((item) => Number.isNaN(item.price))) {
+  return res.status(400).json({
+    success: false,
+    message: "One or more items has an invalid price",
+  });
+}
+
+
+    // Save order in MongoDB
+    const order = new Order({
+      email,
+      cartItems,
+      total,
+    });
+
+    await order.save();
+
+    // Build Email
+    let orderText = `🛍️ Order ID: ${order._id}\n\n`;
+    orderText += `Customer Email: ${email}\n\n`;
 
     cartItems.forEach((item, i) => {
       orderText +=
-        `${i + 1}. ${item.title || "No Title"}\n` +
-        `Size: ${item.selectedSize || "-"}\n` +
-        `Color: ${item.selectedColor || "-"}\n` +
-        `Qty: ${item.quantity || 1}\n` +
-        `Price: ${item.price || "-"}\n\n`;
+        `${i + 1}. ${item.title}\n` +
+        `Size: ${item.selectedSize}\n` +
+        `Color: ${item.selectedColor}\n` +
+        `Qty: ${item.quantity}\n` +
+        `Price: $${item.price}\n\n`;
     });
 
-    orderText += `TOTAL AMOUNT: $${total}\n`;
+    orderText += `Total: $${total}`;
 
-    console.log(`Attempting to send email to ${email}...`);
-
-    // Send Email
     await transporter.sendMail({
       from: process.env.EMAIL_USER,
-      to: email, 
+      to: email,
       subject: "🛍️ Your Order Confirmation",
       text: orderText,
     });
 
-    console.log("Email sent successfully to:", email);
-    res.json({ success: true });
-
+    res.json({
+      success: true,
+      message: "Order placed successfully",
+      order,
+    });
   } catch (err) {
-    console.log("🔥 ORDER API ERROR:", err);
+    console.error(err);
+
+    res.status(500).json({
+      success: false,
+      error: err.message,
+    });
+  }
+});
+app.get("/api/orders", async (req, res) => {
+  try {
+    const orders = await Order.find().sort({ createdAt: -1 });
+
+    res.json({
+      success: true,
+      orders,
+    });
+  } catch (err) {
+    res.status(500).json({
+      success: false,
+      error: err.message,
+    });
+  }
+});
+app.get("/api/orders/:id", async (req, res) => {
+  try {
+    const order = await Order.findById(req.params.id);
+
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: "Order not found",
+      });
+    }
+
+    res.json({
+      success: true,
+      order,
+    });
+  } catch (err) {
     res.status(500).json({
       success: false,
       error: err.message,
